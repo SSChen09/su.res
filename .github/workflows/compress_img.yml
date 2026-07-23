@@ -54,18 +54,16 @@ jobs:
               jpg|jpeg)
                 output="img/${name_no_ext}.jpg"
                 
-                # 🛡️ JPG 无损/近无损优化策略：
-                # 不做大幅度降质，保持极高质量，仅通过移除 Exif 信息和开启渐进式编码压缩体积
                 if (( $(echo "$size_mb > 15" | bc -l) )); then
-                  quality=92 # 极高画质（肉眼无法区分）
+                  quality=92
                 elif (( $(echo "$size_mb > 8" | bc -l) )); then
                   quality=95
                 else
-                  quality=100 # 100% 原画质（仅无损压缩数据结构）
+                  quality=100
                 fi
 
+                rm -f "$output"
                 if [ "$quality" -eq 100 ]; then
-                  # -m100 / 不设置 -m：绝对无损，仅优化 Huffman 表并移除 metadata
                   jpegoptim --strip-all --all-progressive --stdout "$file" > "$output"
                 else
                   jpegoptim --strip-all --all-progressive -m"$quality" --stdout "$file" > "$output"
@@ -75,9 +73,6 @@ jobs:
               png)
                 output="img/${name_no_ext}.png"
                 
-                # 🛡️ PNG 物理无损策略：
-                # optipng 任何级别都是 100% 物理无损！
-                # -o3 可以在几秒内完成 98% 的无损极限，避免 -o7 耗费几分钟去寻找最后 1% 的体积
                 if (( $(echo "$size_mb > 15" | bc -l) )); then
                   level=3
                 elif (( $(echo "$size_mb > 8" | bc -l) )); then
@@ -86,7 +81,9 @@ jobs:
                   level=2
                 fi
 
-                optipng -o"$level" -out "$output" "$file"
+                # ⚡ 清理并强制覆盖
+                rm -f "$output"
+                optipng -o"$level" -clobber -strip all -out "$output" "$file"
                 ;;
 
               *)
