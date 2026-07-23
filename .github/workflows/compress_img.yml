@@ -20,83 +20,75 @@ jobs:
         uses: actions/cache@v4
         id: cache-apt
         with:
-          path: /var/cache/apt/archives
-          key: ${{ runner.os }}-apt-jpegoptim-optipng
+          path: ./.apt-cache
+          key: ${{ runner.os }}-apt-jpegoptim-optipng-v1
 
-      # ⚡ 改进 1：只有缓存未命中时才联网更新与下载（大幅加速）
       - name: Install compression tools (Download)
         if: steps.cache-apt.outputs.cache-hit != 'true'
         run: |
+          mkdir -p ./.apt-cache
           sudo apt-get update -o Acquire::Languages=none
-          sudo apt-get install -y --no-install-recommends jpegoptim optipng bc
+          sudo apt-get install -y --download-only -o dir::cache::archives="./.apt-cache" jpegoptim optipng bc
+          sudo dpkg -i ./.apt-cache/*.deb || sudo apt-get install -y --no-install-recommends jpegoptim optipng bc
 
-      # ⚡ 改进 2：缓存命中时，直接通过本地 dpkg 安装，完全零网络耗时
       - name: Install compression tools (From Cache)
         if: steps.cache-apt.outputs.cache-hit == 'true'
         run: |
-          sudo dpkg -i /var/cache/apt/archives/*.deb || sudo apt-get install -y --no-install-recommends jpegoptim optipng bc
+          sudo dpkg -i ./.apt-cache/*.deb
 
       - name: Process JPG/PNG with size-based compression
         run: |
           mkdir -p img
 
-          # ⚡ 改进 3：增加 -r 防止包含空格的文件名解析出错
           find img/unzip -type f | while read -r file; do
             filename=$(basename "$file")
             extension="${filename##*.}"
             ext_lower=$(echo "$extension" | tr '[:upper:]' '[:lower:]')
+            name_no_ext="${filename%.*}"
 
             size_bytes=$(stat -c%s "$file")
             size_mb=$(echo "scale=2; $size_bytes / 1048576" | bc)
-            echo "File: $file, Size: ${size_mb} MB"
+            echo "Processing: $file (${size_mb} MB)"
 
             case "$ext_lower" in
               jpg|jpeg)
-                output="img/${filename%.*}.jpg"
-                # 根据大小选择 JPEG 质量
+                output="img/${name_no_ext}.jpg"
+                
+                # 🛡️ JPG 无损/近无损优化策略：
+                # 不做大幅度降质，保持极高质量，仅通过移除 Exif 信息和开启渐进式编码压缩体积
                 if (( $(echo "$size_mb > 15" | bc -l) )); then
-                  quality=65
-                  echo "Large JPEG (>15MB) → quality $quality"
+                  quality=92 # 极高画质（肉眼无法区分）
                 elif (( $(echo "$size_mb > 8" | bc -l) )); then
-                  quality=75
-                  echo "Medium JPEG (8-15MB) → quality $quality"
-                elif (( $(echo "$size_mb > 3" | bc -l) )); then
-                  quality=85
-                  echo "Normal JPEG (3-8MB) → quality $quality"
+                  quality=95
                 else
-                  quality=90
-                  echo "Small JPEG (≤3MB) → quality $quality (copy without recompress?)"
+                  quality=100 # 100% 原画质（仅无损压缩数据结构）
                 fi
-                # 只有 >3MB 才压缩，否则直接复制
-                if (( $(echo "$size_mb > 3" | bc -l) )); then
-                  # ⚡ 改进 4：使用 --stdout 管道，避免因原后缀大小写导致找不到输出文件的 bug
-                  jpegoptim --strip-all --all-progressive -m "$quality" --stdout "$file" > "$output"
+
+                if [ "$quality" -eq 100 ]; then
+                  # -m100 / 不设置 -m：绝对无损，仅优化 Huffman 表并移除 metadata
+                  jpegoptim --strip-all --all-progressive --stdout "$file" > "$output"
                 else
-                  cp "$file" "$output"
+                  jpegoptim --strip-all --all-progressive -m"$quality" --stdout "$file" > "$output"
                 fi
                 ;;
+
               png)
-                output="img/$filename"
-                # PNG 根据大小选择优化级别（级别越高越慢但压缩率更高）
+                output="img/${name_no_ext}.png"
+                
+                # 🛡️ PNG 物理无损策略：
+                # optipng 任何级别都是 100% 物理无损！
+                # -o3 可以在几秒内完成 98% 的无损极限，避免 -o7 耗费几分钟去寻找最后 1% 的体积
                 if (( $(echo "$size_mb > 15" | bc -l) )); then
-                  level=7
-                  echo "Large PNG (>15MB) → optipng -o$level (very slow)"
-                elif (( $(echo "$size_mb > 8" | bc -l) )); then
-                  level=5
-                  echo "Medium PNG (8-15MB) → optipng -o$level"
-                elif (( $(echo "$size_mb > 3" | bc -l) )); then
                   level=3
-                  echo "Normal PNG (3-8MB) → optipng -o$level"
+                elif (( $(echo "$size_mb > 8" | bc -l) )); then
+                  level=3
                 else
                   level=2
-                  echo "Small PNG (≤3MB) → optipng -o$level (copy without recompress?)"
                 fi
-                if (( $(echo "$size_mb > 3" | bc -l) )); then
-                  optipng -o"$level" -out "$output" "$file"
-                else
-                  cp "$file" "$output"
-                fi
+
+                optipng -o"$level" -out "$output" "$file"
                 ;;
+
               *)
                 echo "Skipping non-JPG/PNG: $file"
                 continue
@@ -116,7 +108,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add img/
-          # ⚡ 改进 5：加上 -A 保证同步 Git 暂存区中已被 rm 的删除记录
           git add -A img/unzip/
-          git commit -m "Adaptive compress JPG/PNG by size" || echo "No changes to commit"
+          git commit -m "Lossless/High-quality compress JPG/PNG" || echo "No changes to commit"
           git push
