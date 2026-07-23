@@ -23,16 +23,25 @@ jobs:
           path: /var/cache/apt/archives
           key: ${{ runner.os }}-apt-jpegoptim-optipng
 
-      - name: Install compression tools
+      # ⚡ 改进 1：只有缓存未命中时才联网更新与下载（大幅加速）
+      - name: Install compression tools (Download)
+        if: steps.cache-apt.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jpegoptim optipng
+          sudo apt-get update -o Acquire::Languages=none
+          sudo apt-get install -y --no-install-recommends jpegoptim optipng bc
+
+      # ⚡ 改进 2：缓存命中时，直接通过本地 dpkg 安装，完全零网络耗时
+      - name: Install compression tools (From Cache)
+        if: steps.cache-apt.outputs.cache-hit == 'true'
+        run: |
+          sudo dpkg -i /var/cache/apt/archives/*.deb || sudo apt-get install -y --no-install-recommends jpegoptim optipng bc
 
       - name: Process JPG/PNG with size-based compression
         run: |
           mkdir -p img
 
-          find img/unzip -type f | while read file; do
+          # ⚡ 改进 3：增加 -r 防止包含空格的文件名解析出错
+          find img/unzip -type f | while read -r file; do
             filename=$(basename "$file")
             extension="${filename##*.}"
             ext_lower=$(echo "$extension" | tr '[:upper:]' '[:lower:]')
@@ -60,7 +69,8 @@ jobs:
                 fi
                 # 只有 >3MB 才压缩，否则直接复制
                 if (( $(echo "$size_mb > 3" | bc -l) )); then
-                  jpegoptim --strip-all --all-progressive -m "$quality" "$file" --dest="img/"
+                  # ⚡ 改进 4：使用 --stdout 管道，避免因原后缀大小写导致找不到输出文件的 bug
+                  jpegoptim --strip-all --all-progressive -m "$quality" --stdout "$file" > "$output"
                 else
                   cp "$file" "$output"
                 fi
@@ -105,6 +115,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add img/ img/unzip/
+          git add img/
+          # ⚡ 改进 5：加上 -A 保证同步 Git 暂存区中已被 rm 的删除记录
+          git add -A img/unzip/
           git commit -m "Adaptive compress JPG/PNG by size" || echo "No changes to commit"
           git push
