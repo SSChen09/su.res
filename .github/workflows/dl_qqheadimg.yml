@@ -5,30 +5,72 @@ on:
     - cron: '0 0 * * 1'
   workflow_dispatch:
 
-# 赋予 GITHUB_TOKEN 写入仓库内容的权限
 permissions:
   contents: write
 
+concurrency:
+  group: update-headimg
+  cancel-in-progress: false
+
 jobs:
   update-image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Download original image
-        run: curl -L -o headimg.tmp "http://q.qlogo.cn/headimg_dl?dst_uin=2961563989&spec=640&img_type=jpg"
+        run: |
+          curl -fL --retry 3 --retry-delay 5 -o headimg.tmp \
+            "https://q.qlogo.cn/headimg_dl?dst_uin=2961563989&spec=640&img_type=jpg"
+          file headimg.tmp | grep -qi 'image' || { echo "Downloaded file is not an image"; exit 1; }
 
       - name: Ensure target directory exists
         run: mkdir -p img
 
       - name: Rename and replace
-        run: mv headimg.tmp img/headimg.jpg   # 注意文件名是 headimg.jpg
+        run: mv headimg.tmp img/headimg.jpg
+
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet -- img/headimg.jpg; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Commit and push changes
+        if: steps.diff.outputs.changed == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add img/headimg.jpg
-          git commit -m "Weekly auto update headimg.jpg" || echo "No changes to commit"
+          git commit -m "Weekly auto update headimg.jpg"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
           git push
+
+      - name: Purge jsDelivr cache
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          REPO="${{ github.repository }}"
+          BRANCH="${{ github.event.repository.default_branch }}"
+          URL="https://purge.jsdelivr.net/gh/${REPO}@${BRANCH}/img/headimg.jpg"
+
+          # GitHub push 后 raw 内容通常几秒内就绪；稍等再 purge，
+          # 避免 purge 回源时仍拿到上一个 commit，导致旧图又被缓存 12 小时。
+          sleep 10
+
+          for i in 1 2 3; do
+            echo "Purge attempt ${i}: ${URL}"
+            if curl -fsS "${URL}"; then
+              echo
+              echo "Purge accepted"
+              exit 0
+            fi
+            echo "Purge failed, retrying in 15s..."
+            sleep 15
+          done
+
+          echo "Purge failed after 3 attempts"
+          exit 1
