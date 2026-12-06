@@ -1,0 +1,43 @@
+name: Purge jsDelivr cache for luo.json
+
+on:
+  push:
+    paths:
+      - 'luo.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: purge-luo-json
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Purge jsDelivr cache
+        run: |
+          REPO="${{ github.repository }}"
+          BRANCH="${{ github.ref_name }}"
+          FILE="luo.json"
+          URL="https://purge.jsdelivr.net/gh/${REPO}@${BRANCH}/${FILE}"
+
+          # GitHub push 后 raw 内容通常几秒内就绪；稍等再 purge，
+          # 避免 purge 回源时仍拿到上一个 commit，导致旧内容又被缓存。
+          sleep 10
+
+          for i in 1 2 3; do
+            echo "Purge attempt ${i}: ${URL}"
+            if curl -fsS "${URL}"; then
+              echo
+              echo "Purge accepted"
+              exit 0
+            fi
+            echo "Purge failed, retrying in 15s..."
+            sleep 15
+          done
+
+          echo "Purge failed after 3 attempts"
+          exit 1
